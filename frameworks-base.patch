@@ -1,0 +1,19 @@
+diff --git a/core/res/res/values/config.xml b/core/res/res/values/config.xml
+index 53b47622e..26fe972a1 100644
+--- a/core/res/res/values/config.xml
++++ b/core/res/res/values/config.xml
+@@ -421,7 +421,13 @@
+     </string-array>
+ 
+     <!-- Regex of wired ethernet ifaces -->
+-    <string translatable="false" name="config_ethernet_iface_regex">eth\\d</string>
++    <!-- jg-redroid: left empty so EthernetTracker never binds to the real eth0 - it's renamed
++         to wlan0 by our fake-wifi patch (see SupplicantStaIfaceHalHidlImplExt), and if
++         EthernetTracker is still tracking "eth0" when that rename happens, it detects the
++         interface as removed and flushes its IP address, racing with (and defeating) our own
++         static IP assignment. Disabling ethernet tracking entirely also matches the actual goal:
++         the framework should never see this link as Ethernet transport in the first place. -->
++    <string translatable="false" name="config_ethernet_iface_regex"></string>
+ 
+     <!-- Configuration of Ethernet interfaces in the following format:
+          <interface name|mac address>;[Network Capabilities];[IP config];[Override Transport]

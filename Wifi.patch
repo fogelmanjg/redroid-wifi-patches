@@ -1,0 +1,732 @@
+diff --git a/service/java/com/android/server/wifi/ClientModeImpl.java b/service/java/com/android/server/wifi/ClientModeImpl.java
+index ba671d0..e3b2bc4 100644
+--- a/service/java/com/android/server/wifi/ClientModeImpl.java
++++ b/service/java/com/android/server/wifi/ClientModeImpl.java
+@@ -5607,6 +5607,15 @@ public class ClientModeImpl extends StateMachine implements ClientMode {
+     }
+ 
+     private void unwantedNetwork(int reason) {
++        // jg-redroid: the fake network otherwise gets torn down ~10-30s after connecting
++        // whenever nothing is actively holding a network request for it (CMD_UNWANTED_NETWORK,
++        // e.g. no app open, or briefly between app launches) - which strips ConnectivityManager
++        // of any active network for that whole window, so every app (Play Store included, not
++        // just the game) sees "no internet" even though our daemon (jg_netfix.sh) keeps real IP
++        // connectivity alive underneath. Never tearing down here keeps the fake WiFi connected
++        // persistently once established, matching what a real always-on WiFi AP would look like
++        // from the framework's perspective.
++        if (true) return;
+         sendMessage(CMD_UNWANTED_NETWORK, reason);
+     }
+ 
+@@ -7901,11 +7910,11 @@ public class ClientModeImpl extends StateMachine implements ClientMode {
+      * Check if there is any connection request for WiFi network.
+      */
+     private boolean hasConnectionRequests() {
+-        return mNetworkFactory.hasConnectionRequests()
+-                || mUntrustedNetworkFactory.hasConnectionRequests()
+-                || mOemWifiNetworkFactory.hasConnectionRequests()
+-                || mRestrictedWifiNetworkFactory.hasConnectionRequests()
+-                || mMultiInternetManager.hasPendingConnectionRequests();
++        // jg-redroid: this container already has real internet via eth0 (Docker networking),
++        // so nothing ever specifically requests WIFI transport - unlike MuMu's environment
++        // where the virtio wlan0 is the only network path and this is naturally satisfied.
++        // Bypass unconditionally so the fake connection sequence still fires.
++        return true;
+     }
+ 
+     /**
+diff --git a/service/java/com/android/server/wifi/SupplicantStaIfaceHalHidlImpl.java b/service/java/com/android/server/wifi/SupplicantStaIfaceHalHidlImpl.java
+index 6b9838d..7acbf9e 100644
+--- a/service/java/com/android/server/wifi/SupplicantStaIfaceHalHidlImpl.java
++++ b/service/java/com/android/server/wifi/SupplicantStaIfaceHalHidlImpl.java
+@@ -214,6 +214,7 @@ public class SupplicantStaIfaceHalHidlImpl implements ISupplicantStaIfaceHal {
+         mServiceManagerDeathRecipient = new ServiceManagerDeathRecipient();
+         mSupplicantDeathRecipient = new SupplicantDeathRecipient();
+         mPmkCacheManager = new PmkCacheManager(mClock, mEventHandler);
++        SupplicantStaIfaceHalHidlImplExt.prepare(new SupplicantStaIfaceHalCallback("wlan0"));
+     }
+ 
+     /**
+@@ -255,42 +256,8 @@ public class SupplicantStaIfaceHalHidlImpl implements ISupplicantStaIfaceHal {
+      * @return true if the service notification was successfully registered
+      */
+     public boolean initialize() {
+-        synchronized (mLock) {
+-            if (mVerboseLoggingEnabled) {
+-                Log.i(TAG, "Registering ISupplicant service ready callback.");
+-            }
+-            mISupplicant = null;
+-            mISupplicantStaIfaces.clear();
+-            if (mIServiceManager != null) {
+-                // Already have an IServiceManager and serviceNotification registered, don't
+-                // don't register another.
+-                return true;
+-            }
+-            try {
+-                mIServiceManager = getServiceManagerMockable();
+-                if (mIServiceManager == null) {
+-                    Log.e(TAG, "Failed to get HIDL Service Manager");
+-                    return false;
+-                }
+-                if (!linkToServiceManagerDeath()) {
+-                    return false;
+-                }
+-                /* TODO(b/33639391) : Use the new ISupplicant.registerForNotifications() once it
+-                   exists */
+-                if (!mIServiceManager.registerForNotifications(
+-                        ISupplicant.kInterfaceName, "", mServiceNotificationCallback)) {
+-                    Log.e(TAG, "Failed to register for notifications to "
+-                            + ISupplicant.kInterfaceName);
+-                    mIServiceManager = null; // Will need to register a new ServiceNotification
+-                    return false;
+-                }
+-            } catch (RemoteException e) {
+-                Log.e(TAG, "Exception while trying to register a listener for "
+-                        + "ISupplicant service: " + e);
+-                supplicantServiceDiedHandler(mDeathRecipientCookie);
+-            }
+-            return true;
+-        }
++        SupplicantStaIfaceHalHidlImplExt.init();
++        return true;
+     }
+ 
+     private boolean linkToSupplicantDeath(
+@@ -435,28 +402,6 @@ public class SupplicantStaIfaceHalHidlImpl implements ISupplicantStaIfaceHal {
+      * @return true on success, false otherwise.
+      */
+     public boolean setupIface(@NonNull String ifaceName) {
+-        final String methodStr = "setupIface";
+-        if (checkSupplicantStaIfaceAndLogFailure(ifaceName, methodStr) != null) return false;
+-        ISupplicantIface ifaceHwBinder;
+-
+-        if (isV1_1()) {
+-            ifaceHwBinder = addIfaceV1_1(ifaceName);
+-        } else {
+-            ifaceHwBinder = getIfaceV1_0(ifaceName);
+-        }
+-        if (ifaceHwBinder == null) {
+-            Log.e(TAG, "setupIface got null iface");
+-            return false;
+-        }
+-
+-        try {
+-            ISupplicantStaIface iface = setupStaIface(ifaceName, ifaceHwBinder);
+-            mISupplicantStaIfaces.put(ifaceName, iface);
+-        } catch (RemoteException e) {
+-            loge("setup StaIface failed: " + e.toString());
+-            return false;
+-        }
+-
+         return true;
+     }
+ 
+@@ -672,7 +617,7 @@ public class SupplicantStaIfaceHalHidlImpl implements ISupplicantStaIfaceHal {
+      */
+     public boolean isInitializationStarted() {
+         synchronized (mLock) {
+-            return mIServiceManager != null;
++            return SupplicantStaIfaceHalHidlImplExt.sIsInitialized;
+         }
+     }
+ 
+@@ -681,7 +626,7 @@ public class SupplicantStaIfaceHalHidlImpl implements ISupplicantStaIfaceHal {
+      */
+     public boolean isInitializationComplete() {
+         synchronized (mLock) {
+-            return mISupplicant != null;
++            return SupplicantStaIfaceHalHidlImplExt.sIsInitialized;
+         }
+     }
+ 
+@@ -691,25 +636,6 @@ public class SupplicantStaIfaceHalHidlImpl implements ISupplicantStaIfaceHal {
+      * @return true on success, false otherwise.
+      */
+     public boolean startDaemon() {
+-        synchronized (mLock) {
+-            try {
+-                if (isV1_1()) {
+-                    Log.i(TAG, "Starting supplicant using HIDL 1.1");
+-                    mISupplicant = getSupplicantMockableV1_1();
+-                } else {
+-                    Log.i(TAG, "Starting supplicant using init");
+-                    if (!mFrameworkFacade.startSupplicant()) {
+-                        return false;
+-                    }
+-                    mISupplicant = getSupplicantMockable();
+-                }
+-                setLogLevel(mVerboseHalLoggingEnabled);
+-            } catch (RemoteException | NoSuchElementException e) {
+-                Log.e(TAG, "Exception while trying to start supplicant: " + e);
+-                supplicantServiceDiedHandler(mDeathRecipientCookie);
+-                return false;
+-            }
+-        }
+         return true;
+     }
+ 
+@@ -760,18 +686,9 @@ public class SupplicantStaIfaceHalHidlImpl implements ISupplicantStaIfaceHal {
+      * if the device is running a version >= V1_0 of the HAL from the VINTF for the device.
+      */
+     public static boolean serviceDeclared() {
+-        try {
+-            IServiceManager serviceManager = IServiceManager.getService();
+-            String interfaceName = android.hardware.wifi.supplicant.V1_0.ISupplicant.kInterfaceName;
+-            if (serviceManager.getTransport(interfaceName, HAL_INSTANCE_NAME)
+-                    != IServiceManager.Transport.EMPTY) {
+-                return true;
+-            }
+-            return false;
+-        } catch (RemoteException e) {
+-            Log.e(TAG, "Unable to check for existence of HIDL service.");
+-            return false;
+-        }
++        // jg-redroid: no real ISupplicant HIDL/AIDL service exists in this environment;
++        // SupplicantStaIfaceHalHidlImplExt fakes the whole connection sequence instead.
++        return true;
+     }
+ 
+     /**
+@@ -885,26 +802,7 @@ public class SupplicantStaIfaceHalHidlImpl implements ISupplicantStaIfaceHal {
+     }
+ 
+     private boolean checkHalVersionByInterfaceName(String interfaceName) {
+-        if (interfaceName == null) {
+-            return false;
+-        }
+-        synchronized (mLock) {
+-            if (mIServiceManager == null) {
+-                Log.e(TAG, "checkHalVersionByInterfaceName: called but "
+-                        + "mServiceManager is null");
+-                return false;
+-            }
+-            try {
+-                return (mIServiceManager.getTransport(
+-                        interfaceName,
+-                        HAL_INSTANCE_NAME)
+-                        != IServiceManager.Transport.EMPTY);
+-            } catch (RemoteException e) {
+-                Log.e(TAG, "Exception while operating on IServiceManager: " + e);
+-                handleRemoteException(e, "getTransport");
+-                return false;
+-            }
+-        }
++        return interfaceName != null;
+     }
+ 
+     /**
+@@ -1047,102 +945,15 @@ public class SupplicantStaIfaceHalHidlImpl implements ISupplicantStaIfaceHal {
+     private boolean connectToNetwork(@NonNull String ifaceName, @NonNull WifiConfiguration config,
+             WifiSsid actualSsid) {
+         synchronized (mLock) {
+-            logd("connectToNetwork " + config.getProfileKey());
+-            WifiConfiguration currentConfig = getCurrentNetworkLocalConfig(ifaceName);
+-            if (actualSsid == null && WifiConfigurationUtil.isSameNetwork(config, currentConfig)) {
+-                String networkSelectionBSSID = config.getNetworkSelectionStatus()
+-                        .getNetworkSelectionBSSID();
+-                String networkSelectionBSSIDCurrent =
+-                        currentConfig.getNetworkSelectionStatus().getNetworkSelectionBSSID();
+-                if (Objects.equals(networkSelectionBSSID, networkSelectionBSSIDCurrent)) {
+-                    logd("Network is already saved, will not trigger remove and add operation.");
+-                } else {
+-                    logd("Network is already saved, but need to update BSSID.");
+-                    if (!setCurrentNetworkBssid(
+-                            ifaceName,
+-                            config.getNetworkSelectionStatus().getNetworkSelectionBSSID())) {
+-                        loge("Failed to set current network BSSID.");
+-                        return false;
+-                    }
+-                    mCurrentNetworkLocalConfigs.put(ifaceName, new WifiConfiguration(config));
+-                }
+-            } else {
+-                mCurrentNetworkRemoteHandles.remove(ifaceName);
+-                mCurrentNetworkLocalConfigs.remove(ifaceName);
+-                mLinkedNetworkLocalAndRemoteConfigs.remove(ifaceName);
+-                if (!removeAllNetworks(ifaceName)) {
+-                    loge("Failed to remove existing networks");
+-                    return false;
+-                }
+-                WifiConfiguration supplicantConfig = new WifiConfiguration(config);
+-                if (actualSsid != null) {
+-                    supplicantConfig.SSID = actualSsid.toString();
+-                } else {
+-                    mCurrentNetworkFallbackSsids.remove(ifaceName);
+-                    mCurrentNetworkFallbackSsidIndex.remove(ifaceName);
+-                    if (config.SSID != null) {
+-                        // No actual SSID supplied, so select from the network selection BSSID
+-                        // or the latest candidate BSSID.
+-                        WifiSsid configSsid = WifiSsid.fromString(config.SSID);
+-                        WifiSsid supplicantSsid = mSsidTranslator.getOriginalSsid(config);
+-                        if (supplicantSsid != null) {
+-                            Log.d(TAG, "Selecting supplicant SSID " + supplicantSsid);
+-                            supplicantConfig.SSID = supplicantSsid.toString();
+-
+-                            List<WifiSsid> fallbackSsids = mSsidTranslator
+-                                    .getAllPossibleOriginalSsids(configSsid);
+-                            fallbackSsids.remove(supplicantSsid);
+-                            if (!fallbackSsids.isEmpty()) {
+-                                // Store the unused SSIDs to fallback on in
+-                                // connectToFallbackSsid(String) if the chosen SSID isn't found.
+-                                fallbackSsids.add(0, supplicantSsid);
+-                                mCurrentNetworkFallbackSsids.put(ifaceName, fallbackSsids);
+-                                mCurrentNetworkFallbackSsidIndex.put(ifaceName, 0);
+-                            }
+-                        }
+-                        // Set the actual translation of the original SSID in case the untranslated
+-                        // SSID has an ambiguous encoding.
+-                        mSsidTranslator.setTranslatedSsidForStaIface(configSsid, ifaceName);
+-                    }
+-                }
+-                Pair<SupplicantStaNetworkHalHidlImpl, WifiConfiguration> pair =
+-                        addNetworkAndSaveConfig(ifaceName, supplicantConfig);
+-                if (pair == null) {
+-                    loge("Failed to add/save network configuration: " + config
+-                            .getProfileKey());
+-                    return false;
+-                }
+-                mCurrentNetworkRemoteHandles.put(ifaceName, pair.first);
+-                mCurrentNetworkLocalConfigs.put(ifaceName, pair.second);
+-            }
+-            SupplicantStaNetworkHalHidlImpl networkHandle =
+-                    checkSupplicantStaNetworkAndLogFailure(ifaceName, "connectToNetwork");
+-            if (networkHandle == null) {
+-                loge("No valid remote network handle for network configuration: "
+-                        + config.getProfileKey());
+-                return false;
+-            }
+-
+-            SecurityParams params = config.getNetworkSelectionStatus()
+-                    .getCandidateSecurityParams();
+-            if (params != null && !params.isSecurityType(WifiConfiguration.SECURITY_TYPE_PSK)) {
+-                List<ArrayList<Byte>> pmkDataList = mPmkCacheManager.get(config.networkId);
+-                if (pmkDataList != null) {
+-                    logi("Set PMK cache for config id " + config.networkId);
+-                    pmkDataList.forEach(pmkData -> {
+-                        if (networkHandle.setPmkCache(pmkData)) {
+-                            mWifiMetrics.setConnectionPmkCache(ifaceName, true);
+-                        }
+-                    });
+-                }
+-            }
+-
+-            if (!networkHandle.select()) {
+-                loge("Failed to select network configuration: " + config.getProfileKey());
+-                return false;
+-            }
+-            mCurrentNetworkConnectTimestamp.put(ifaceName, mClock.getElapsedSinceBootMillis());
+-            return true;
++            // jg-redroid: the framework only progresses past L2ConnectingState if the SSID we
++            // report back via callbacks matches what it thinks it's connecting to - use the
++            // real requested SSID instead of a self-generated one.
++            String requestedSsid = actualSsid != null ? actualSsid.toString() : config.SSID;
++            // jg-redroid: getCurrentNetworkId()/getCurrentNetworkLocalConfig() read from this
++            // map - without it, the framework sees nid=-1 ("unknown networkId") and immediately
++            // disconnects right after the fake COMPLETED event fires.
++            mCurrentNetworkLocalConfigs.put(ifaceName, config);
++            return SupplicantStaIfaceHalHidlImplExt.connectToNetwork(requestedSsid, config);
+         }
+     }
+ 
+@@ -1249,15 +1060,7 @@ public class SupplicantStaIfaceHalHidlImpl implements ISupplicantStaIfaceHal {
+      * @param ifaceName Name of the interface.
+      */
+     public boolean disableCurrentNetwork(@NonNull String ifaceName) {
+-        synchronized (mLock) {
+-            SupplicantStaNetworkHalHidlImpl networkHandle =
+-                    checkSupplicantStaNetworkAndLogFailure(ifaceName, "disableCurrentNetwork");
+-            if (networkHandle == null) return false;
+-            Log.d(TAG, "Remove fallback ssids to avoid endless loop");
+-            mCurrentNetworkFallbackSsids.remove(ifaceName);
+-            mCurrentNetworkFallbackSsidIndex.remove(ifaceName);
+-            return networkHandle.disable();
+-        }
++        return true;
+     }
+ 
+     /**
+@@ -1268,12 +1071,7 @@ public class SupplicantStaIfaceHalHidlImpl implements ISupplicantStaIfaceHal {
+      * @return true if succeeds, false otherwise.
+      */
+     public boolean setCurrentNetworkBssid(@NonNull String ifaceName, String bssidStr) {
+-        synchronized (mLock) {
+-            SupplicantStaNetworkHalHidlImpl networkHandle =
+-                    checkSupplicantStaNetworkAndLogFailure(ifaceName, "setCurrentNetworkBssid");
+-            if (networkHandle == null) return false;
+-            return networkHandle.setBssid(bssidStr);
+-        }
++        return true;
+     }
+ 
+     /**
+@@ -1450,18 +1248,7 @@ public class SupplicantStaIfaceHalHidlImpl implements ISupplicantStaIfaceHal {
+      * @return true if request is sent successfully, false otherwise.
+      */
+     private boolean removeNetwork(@NonNull String ifaceName, int id) {
+-        synchronized (mLock) {
+-            final String methodStr = "removeNetwork";
+-            ISupplicantStaIface iface = checkSupplicantStaIfaceAndLogFailure(ifaceName, methodStr);
+-            if (iface == null) return false;
+-            try {
+-                SupplicantStatus status = iface.removeNetwork(id);
+-                return checkStatusAndLogFailure(status, methodStr);
+-            } catch (RemoteException e) {
+-                handleRemoteException(e, methodStr);
+-                return false;
+-            }
+-        }
++        return true;
+     }
+ 
+     /**
+@@ -1605,22 +1392,9 @@ public class SupplicantStaIfaceHalHidlImpl implements ISupplicantStaIfaceHal {
+      * null if the call fails
+      */
+     private java.util.ArrayList<Integer> listNetworks(@NonNull String ifaceName) {
+-        synchronized (mLock) {
+-            final String methodStr = "listNetworks";
+-            ISupplicantStaIface iface = checkSupplicantStaIfaceAndLogFailure(ifaceName, methodStr);
+-            if (iface == null) return null;
+-            Mutable<ArrayList<Integer>> networkIdList = new Mutable<>();
+-            try {
+-                iface.listNetworks((SupplicantStatus status, ArrayList<Integer> networkIds) -> {
+-                    if (checkStatusAndLogFailure(status, methodStr)) {
+-                        networkIdList.value = networkIds;
+-                    }
+-                });
+-            } catch (RemoteException e) {
+-                handleRemoteException(e, methodStr);
+-            }
+-            return networkIdList.value;
+-        }
++        java.util.ArrayList<Integer> ids = new java.util.ArrayList<>();
++        ids.add(0);
++        return ids;
+     }
+ 
+     /**
+@@ -1863,16 +1637,7 @@ public class SupplicantStaIfaceHalHidlImpl implements ISupplicantStaIfaceHal {
+      */
+     public boolean disconnect(@NonNull String ifaceName) {
+         synchronized (mLock) {
+-            final String methodStr = "disconnect";
+-            ISupplicantStaIface iface = checkSupplicantStaIfaceAndLogFailure(ifaceName, methodStr);
+-            if (iface == null) return false;
+-            try {
+-                SupplicantStatus status = iface.disconnect();
+-                return checkStatusAndLogFailure(status, methodStr);
+-            } catch (RemoteException e) {
+-                handleRemoteException(e, methodStr);
+-                return false;
+-            }
++            return SupplicantStaIfaceHalHidlImplExt.disconnect();
+         }
+     }
+ 
+@@ -2134,6 +1899,12 @@ public class SupplicantStaIfaceHalHidlImpl implements ISupplicantStaIfaceHal {
+      * @return string containing the MAC address, or null on a failed call
+      */
+     public String getMacAddress(@NonNull String ifaceName) {
++        synchronized (mLock) {
++            return NativeUtil.macAddressFromByteArray(SupplicantStaIfaceHalHidlImplExt.getMacAddress());
++        }
++    }
++
++    private String getMacAddressOriginalUnused(@NonNull String ifaceName) {
+         synchronized (mLock) {
+             final String methodStr = "getMacAddress";
+             ISupplicantStaIface iface = checkSupplicantStaIfaceAndLogFailure(ifaceName, methodStr);
+@@ -3088,6 +2859,10 @@ public class SupplicantStaIfaceHalHidlImpl implements ISupplicantStaIfaceHal {
+     }
+ 
+     private int getKeyMgmtCapabilities(@NonNull String ifaceName) {
++        return 4;
++    }
++
++    private int getKeyMgmtCapabilitiesOriginalUnused(@NonNull String ifaceName) {
+         final String methodStr = "getKeyMgmtCapabilities";
+         Mutable<Boolean> status = new Mutable<>(false);
+         Mutable<Integer> keyMgmtMask = new Mutable<>(0);
+diff --git a/service/java/com/android/server/wifi/SupplicantStaIfaceHalHidlImplExt.java b/service/java/com/android/server/wifi/SupplicantStaIfaceHalHidlImplExt.java
+new file mode 100644
+index 0000000..6bb671d
+--- /dev/null
++++ b/service/java/com/android/server/wifi/SupplicantStaIfaceHalHidlImplExt.java
+@@ -0,0 +1,246 @@
++/*
++ * jg-redroid fake-wifi extension. Mirrors the pattern used by MuMu Player (found via jadx
++ * decompilation of MuMu's Android 15 build's service-wifi.jar) to synthesize a plausible
++ * WiFi connection without a real ISupplicant HAL/binary, by driving the standard
++ * SupplicantStaIfaceHalCallback directly with fabricated state transitions.
++ */
++package com.android.server.wifi;
++
++import android.net.IpConfiguration;
++import android.net.LinkAddress;
++import android.net.StaticIpConfiguration;
++import android.net.wifi.WifiConfiguration;
++import android.util.Log;
++
++import java.io.BufferedReader;
++import java.io.File;
++import java.io.IOException;
++import java.io.InputStreamReader;
++import java.net.InetAddress;
++import java.nio.file.Files;
++import java.security.MessageDigest;
++import java.security.NoSuchAlgorithmException;
++import java.util.ArrayList;
++import java.util.Arrays;
++import java.util.List;
++
++public abstract class SupplicantStaIfaceHalHidlImplExt {
++    private static final String TAG = "SupplicantStaIfaceHalHidlImplExt";
++    private static final String[] SSID_PREFIXES = {
++            "TP-Link_", "Huawei_", "Tenda_", "Cisco_", "ASUS_", "Linksys_", "Belkin_", "Xiaomi_"
++    };
++
++    public static boolean sIsInitialized = false;
++    private static byte[] sMacAddressCache = null;
++    private static String sSavedSsid = null;
++    private static final byte[] sSavedBssid = {0, 0, 0, 0, 0, 0};
++    private static SupplicantStaIfaceHalHidlImpl.SupplicantStaIfaceHalCallback sCallback = null;
++
++    public static void prepare(SupplicantStaIfaceHalHidlImpl.SupplicantStaIfaceHalCallback callback) {
++        sCallback = callback;
++        String hex;
++        try {
++            byte[] seed = getMacAddress();
++            byte[] digest = MessageDigest.getInstance("MD5").digest(seed);
++            StringBuilder sb = new StringBuilder();
++            for (byte b : digest) {
++                String h = Integer.toHexString(b & 0xff);
++                if (h.length() == 1) sb.append('0');
++                sb.append(h);
++            }
++            hex = sb.toString();
++        } catch (NoSuchAlgorithmException e) {
++            Log.e(TAG, "MD5 not available", e);
++            hex = "000000000000";
++        }
++        String prefixSeed = hex.substring(0, 12);
++        long asLong;
++        try {
++            asLong = Long.parseLong(prefixSeed, 16);
++        } catch (Exception e) {
++            asLong = 0;
++        }
++        sSavedSsid = SSID_PREFIXES[(int) (asLong % SSID_PREFIXES.length)] + prefixSeed;
++        long bssidBits = asLong & 0xFFFFFFFFFFFFL;
++        for (int i = 0; i < 6; i++) {
++            sSavedBssid[i] = (byte) ((bssidBits >> (i * 8)) & 0xff);
++        }
++        Log.i(TAG, "fake ssid=" + sSavedSsid);
++    }
++
++    public static void init() {
++        sIsInitialized = true;
++    }
++
++    public static byte[] getMacAddress() {
++        if (sMacAddressCache != null) return sMacAddressCache;
++        byte[] fallback = {0, 0, 0, 0, 0, 0};
++        try {
++            Process p = Runtime.getRuntime().exec("ip link show eth0");
++            BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream()));
++            String macLine = null;
++            String line;
++            while ((line = r.readLine()) != null) {
++                if (line.contains("link/ether")) {
++                    macLine = line.substring(line.indexOf("link/ether") + 11, line.indexOf(" brd "));
++                }
++            }
++            p.waitFor();
++            r.close();
++            if (macLine == null) return fallback;
++            String[] parts = macLine.split(":");
++            if (parts.length != 6) return fallback;
++            byte[] mac = new byte[6];
++            for (int i = 0; i < 6; i++) mac[i] = (byte) Integer.parseInt(parts[i], 16);
++            sMacAddressCache = mac;
++            return mac;
++        } catch (IOException | InterruptedException e) {
++            Log.e(TAG, "getMacAddress failed", e);
++            return fallback;
++        }
++    }
++
++    // jg-redroid: the interface swap (real eth0 -> "wlan0" slot) and its ongoing self-healing
++    // (re-asserting the IP/route if Android's own WiFi disconnect handling flushes them via
++    // IpClient on CMD_UNWANTED_NETWORK teardown) both used to be done here, synchronously and
++    // repeatedly, via `Runtime.exec(new String[]{"su", "-c", script})`. That reproducibly broke
++    // gralloc HAL resolution (`gralloc-mapper is missing`, screencap/scrcpy dying) - traced to
++    // Magisk's own mount-namespace manipulation on su escalation from system_server leaking
++    // into system_server's own namespace. All of that now lives in a native root daemon
++    // (device/redroid/jg_netfix.sh, started via init.rc, no Magisk/su involved) which writes
++    // the captured "ip gw" to NETINFO_PATH once it has them. This just reads that file - plain
++    // Java file I/O, no exec, no su, nothing that can trigger the same problem again.
++    private static final File NETINFO_FILE = new File("/data/local/tmp/.jg-netinfo");
++    // jg-redroid: /data/local/tmp is shell:shell (drwxrwx--x) - system_server (uid 1000,
++    // "system") has no write access there. /data/system is system:system and is
++    // system_server's own data directory, so it can create files there directly.
++    private static final File TRIGGER_FILE = new File("/data/system/.jg-swap-trigger");
++
++    // jg-redroid: signals jg_netfix.sh that it's now safe to rename eth0 into the wlan0 slot -
++    // must only happen once WiFi has genuinely been enabled/wificond has set up its own
++    // hwsim-backed wlan0, otherwise the daemon would steal the name out from under it. Plain
++    // file creation, no exec/su involved.
++    private static void signalSwapTrigger() {
++        try {
++            if (!TRIGGER_FILE.exists()) TRIGGER_FILE.createNewFile();
++        } catch (IOException e) {
++            Log.e(TAG, "signalSwapTrigger failed", e);
++        }
++    }
++
++    // jg-redroid: builds a StaticIpConfiguration from the IP/gateway the native daemon
++    // captured from the real eth0 before renaming it. Avoids depending on a DHCP server behind
++    // the fake wlan0 - there isn't one, and running dnsmasq persistently on the host's docker0
++    // risks colliding with other containers' addresses. The IP is already leased to this
++    // container by Docker, so reusing it statically is safe and instantaneous (no DHCP
++    // round-trip / retry timeout at all). If the daemon hasn't captured anything yet (e.g. the
++    // very first connect attempt, before the host-side hwsim netns move has happened), this
++    // just leaves the config as-is - the daemon keeps trying in the background and a later
++    // (re)connect will pick up a valid static config.
++    private static void applyStaticIpConfiguration(WifiConfiguration config) {
++        if (config == null) return;
++        try {
++            if (!NETINFO_FILE.exists()) return;
++            List<String> lines = Files.readAllLines(NETINFO_FILE.toPath());
++            if (lines.isEmpty()) return;
++            String[] parts = lines.get(0).trim().split(" ");
++            if (parts.length < 2 || parts[0].isEmpty()) return;
++            String ip = parts[0];
++            String gw = parts[1];
++            LinkAddress linkAddress = new LinkAddress(ip);
++            InetAddress gateway = InetAddress.getByName(gw);
++            StaticIpConfiguration staticIpConfig = new StaticIpConfiguration.Builder()
++                    .setIpAddress(linkAddress)
++                    .setGateway(gateway)
++                    .setDnsServers(Arrays.asList(
++                            InetAddress.getByName("8.8.8.8"),
++                            InetAddress.getByName("8.8.4.4")))
++                    .build();
++            config.setIpAssignment(IpConfiguration.IpAssignment.STATIC);
++            config.setStaticIpConfiguration(staticIpConfig);
++            // jg-redroid: mutating `config` alone is not enough - it's a transient object for
++            // this call only. ClientModeImpl.startL3Provisioning() (which runs later, once the
++            // state machine reaches L3ProvisioningState) fetches its OWN copy of the network's
++            // config via WifiConfigManager.getConfiguredNetwork(), which returns a fresh
++            // *defensive copy* of whatever is in WifiConfigManager's internal store
++            // (createExternalWifiConfiguration() in WifiConfigManager.java) - our mutation above
++            // never reaches it, so IpClient always fell back to thinking there's no static
++            // config at all (empty DNS, no default route in LinkProperties, even though the
++            // connection otherwise looked "connected"). Writing through addOrUpdateNetwork()
++            // persists it into the actual internal store, the same path a real app/Settings
++            // would use, so every later reader sees it consistently.
++            WifiInjector injector = WifiInjector.getInstance();
++            if (injector != null) {
++                injector.getWifiConfigManager().jgSetStaticIpConfiguration(
++                        config.networkId, IpConfiguration.IpAssignment.STATIC, staticIpConfig);
++            }
++            Log.i(TAG, "applied static ip " + ip + " gw " + gw + " networkId=" + config.networkId);
++        } catch (Exception e) {
++            Log.e(TAG, "applyStaticIpConfiguration failed", e);
++        }
++    }
++
++    // jg-redroid: IpClient tracks its interface internally by ifindex (via netlink), not by
++    // name - it's initialized fresh on every connection attempt. If the eth0->wlan0 rename is
++    // still in flight (or hasn't started) at that exact moment, IpClient locks onto whatever
++    // ifindex "wlan0" currently resolves to (the hwsim device, about to be renamed away to
++    // wlan0_fake) and takes ~13s to notice the name got reassigned to a different ifindex (our
++    // renamed eth0) - by then the ~18s connecting watchdog has usually already killed the
++    // attempt, and even when it doesn't, IpClient's own static-ip provisioning (which is what
++    // actually threads DNS servers and the default route into LinkProperties - see
++    // ClientModeImpl.startIpClient()) never completes, leaving DNS silently broken even though
++    // raw ping works (our daemon keeps the kernel-level route working independently). Simplest
++    // reliable fix: never let a connection attempt complete successfully while the rename is
++    // still outstanding - decline it (Android will retry a moment later) so that by the time
++    // IpClient does its fresh per-attempt initialization, "wlan0" already stably refers to the
++    // real interface with no rename racing its startup.
++    private static final File WLAN0_FAKE = new File("/sys/class/net/wlan0_fake");
++
++    public static boolean connectToNetwork(String requestedSsid, WifiConfiguration config) {
++        if (sCallback == null) return false;
++        signalSwapTrigger();
++        // jg-redroid: only ever needed on the very first connection attempt per boot - the
++        // daemon's poll cycle is 5s, so this covers one full cycle with margin. Blocking this
++        // handler thread briefly is an acceptable one-time cost versus depending on the
++        // framework's own (slow, unpredictable) reconnect logic if we declined outright.
++        for (int i = 0; i < 60 && !WLAN0_FAKE.exists(); i++) {
++            try {
++                Thread.sleep(100);
++            } catch (InterruptedException e) {
++                break;
++            }
++        }
++        if (!WLAN0_FAKE.exists()) {
++            Log.w(TAG, "interface swap still not settled after waiting, proceeding anyway");
++        }
++        applyStaticIpConfiguration(config);
++        // jg-redroid: the framework compares the SSID we report back (via the callback events
++        // below) against what it thinks it's connecting to (WifiConfiguration.SSID, which comes
++        // in already double-quoted for plain ASCII SSIDs) - if they don't match, the connection
++        // event is silently discarded as a "roam to a different network" and the state machine
++        // never leaves L2ConnectingState. So we must echo back the requested SSID verbatim
++        // instead of our own self-generated one, or the connection never actually completes.
++        String ssidToReport = requestedSsid;
++        if (ssidToReport == null) ssidToReport = sSavedSsid;
++        if (ssidToReport == null) return false;
++        String unquoted = ssidToReport;
++        if (unquoted.length() >= 2 && unquoted.startsWith("\"") && unquoted.endsWith("\"")) {
++            unquoted = unquoted.substring(1, unquoted.length() - 1);
++        }
++        ArrayList<Byte> ssidBytes = new ArrayList<>();
++        for (byte b : unquoted.getBytes()) ssidBytes.add(b);
++        Log.i(TAG, "faking connection to " + ssidToReport);
++        sCallback.onBssidChanged((byte) 0, sSavedBssid);
++        sCallback.onStateChanged(5, sSavedBssid, 0, ssidBytes, true);   // ASSOCIATING
++        sCallback.onStateChanged(6, sSavedBssid, 0, ssidBytes, true);   // ASSOCIATED
++        sCallback.onBssidChanged((byte) 1, sSavedBssid);
++        sCallback.onStateChanged(9, sSavedBssid, 0, ssidBytes, true);   // COMPLETED
++        return true;
++    }
++
++    public static boolean disconnect() {
++        if (sCallback == null) return false;
++        sCallback.onDisconnected(sSavedBssid, true, 3);
++        return true;
++    }
++}
+diff --git a/service/java/com/android/server/wifi/WifiConfigManager.java b/service/java/com/android/server/wifi/WifiConfigManager.java
+index b476fe0..c2e2fbb 100644
+--- a/service/java/com/android/server/wifi/WifiConfigManager.java
++++ b/service/java/com/android/server/wifi/WifiConfigManager.java
+@@ -977,6 +977,27 @@ public class WifiConfigManager {
+         return internalConfig;
+     }
+ 
++    /**
++     * jg-redroid: direct internal IP-config mutation for the fake-wifi HAL patch
++     * (SupplicantStaIfaceHalHidlImplExt). addOrUpdateNetwork() goes through
++     * WifiConfigurationUtil.validate() + canModifyNetwork() (ownership/UID checks) which reject
++     * updates from an unrelated caller UID to a network created by a different one (e.g. "shell"
++     * when testing via `cmd wifi connect-network`, which itself calls connect() with networkId
++     * -1, i.e. always creates a fresh network - so this genuinely comes up in normal use, not
++     * just tests). This mutates the actual internal-store object in place, the same one
++     * getConfiguredNetwork() later hands out a defensive copy of - no validation, no ownership
++     * check, just the narrow single field this whole patch cares about.
++     */
++    void jgSetStaticIpConfiguration(int networkId, IpConfiguration.IpAssignment assignment,
++            @Nullable StaticIpConfiguration staticIpConfig) {
++        WifiConfiguration internalConfig = getInternalConfiguredNetwork(networkId);
++        if (internalConfig == null) return;
++        internalConfig.setIpAssignment(assignment);
++        if (staticIpConfig != null) {
++            internalConfig.setStaticIpConfiguration(staticIpConfig);
++        }
++    }
++
+     /**
+      * Helper method to retrieve the internal WifiConfiguration object corresponding to the
+      * provided network ID in our database.

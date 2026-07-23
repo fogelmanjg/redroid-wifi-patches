@@ -1,0 +1,20 @@
+diff --git a/service/ServiceConnectivityResources/res/values/config.xml b/service/ServiceConnectivityResources/res/values/config.xml
+index 2d3647a..9762ccc 100644
+--- a/service/ServiceConnectivityResources/res/values/config.xml
++++ b/service/ServiceConnectivityResources/res/values/config.xml
+@@ -205,7 +205,14 @@
+          by ethernet service.
+          If set to "*", ethernet service uses "(eth|usb)\\d+" on Android V+ and eth\\d+ on
+          Android T and U. -->
+-    <string translatable="false" name="config_ethernet_iface_regex">*</string>
++    <!-- jg-redroid: empty so EthernetTracker never binds to eth0 - it's renamed to wlan0 by
++         our fake-wifi patch, and if this module (com.android.tethering, which overrides the
++         frameworks/base copy of this same config key) still matches "eth0", the ethernet
++         connection wins over our fake wifi and apps keep seeing TRANSPORT_ETHERNET. See
++         SupplicantStaIfaceHalHidlImplExt / frameworks/base/core/res config.xml for the
++         matching fix on the base framework copy (kept in sync, but this one is the one that
++         actually applies on Android V+). -->
++    <string translatable="false" name="config_ethernet_iface_regex"></string>
+ 
+     <!-- Ignores Wi-Fi validation failures after roam.
+     If validation fails on a Wi-Fi network after a roam to a new BSSID,
