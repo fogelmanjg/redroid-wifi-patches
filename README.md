@@ -34,7 +34,7 @@ cd ../../../frameworks/base && git apply /path/to/frameworks-base.patch
     supplicant a mano (ASSOCIATING→ASSOCIATED→COMPLETED) sin ningún binario
     real, al estilo MuMu Player. Inyecta IP estática + DNS reales leyendo
     `/data/local/tmp/.jg-netinfo` (lo escribe el daemon nativo, ver
-    `device_redroid-prebuilts`/`jg_netfix.sh`), y los escribe directo al
+    `device_redroid`/`jg_netfix.sh`), y los escribe directo al
     store interno de `WifiConfigManager` (ver por qué en `WifiConfigManager.java`
     abajo).
   - `SupplicantStaIfaceHalHidlImpl.java`: stubea todo lo que dependería de un
@@ -63,5 +63,5 @@ La primera versión de esto invocaba `su -c "..."` desde `system_server` para
 hacer el intercambio de interfaz. Rompía la resolución del HAL de gráficos
 del sistema entero (`gralloc-mapper is missing`) - causado por el mecanismo
 de ocultamiento de Magisk filtrando remontajes al namespace de `system_server`.
-La solución final (ver `jg_netfix.sh` en `device_redroid-prebuilts`) corre
+La solución final (ver `jg_netfix.sh` en `device_redroid`) corre
 como daemon root nativo vía `init.rc`, sin Magisk ni `su` en ningún punto.
