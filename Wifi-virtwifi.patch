@@ -448,10 +448,10 @@ index 6b9838d..7acbf9e 100644
          Mutable<Integer> keyMgmtMask = new Mutable<>(0);
 diff --git a/service/java/com/android/server/wifi/SupplicantStaIfaceHalHidlImplExt.java b/service/java/com/android/server/wifi/SupplicantStaIfaceHalHidlImplExt.java
 new file mode 100644
-index 0000000..81b2af0
+index 0000000..c8fafc4
 --- /dev/null
 +++ b/service/java/com/android/server/wifi/SupplicantStaIfaceHalHidlImplExt.java
-@@ -0,0 +1,237 @@
+@@ -0,0 +1,256 @@
 +/*
 + * jg-redroid fake-wifi extension. Mirrors the pattern used by MuMu Player (found via jadx
 + * decompilation of MuMu's Android 15 build's service-wifi.jar) to synthesize a plausible
@@ -473,13 +473,10 @@ index 0000000..81b2af0
 +import java.net.InetAddress;
 +import java.net.InterfaceAddress;
 +import java.net.NetworkInterface;
-+import java.nio.file.Files;
-+import java.nio.file.Paths;
 +import java.security.MessageDigest;
 +import java.security.NoSuchAlgorithmException;
 +import java.util.ArrayList;
 +import java.util.Arrays;
-+import java.util.List;
 +
 +public abstract class SupplicantStaIfaceHalHidlImplExt {
 +    private static final String TAG = "SupplicantStaIfaceHalHidlImplExt";
@@ -565,29 +562,51 @@ index 0000000..81b2af0
 +    // never touched, renamed, or torn down, and virt_wifi's wlan0 is just a transparent
 +    // wrapper over it (same MAC, confirmed sharing the same IP with zero conflict in testing:
 +    // it is not a second real link, just another presentation of the same one) - so there is
-+    // no rename race to synchronize against, no native root daemon needed for it at all, and
-+    // IP/gateway can be read directly off eth0 (which always exists) with plain Java networking
-+    // APIs instead of waiting on a shell daemon's file hand-off.
++    // no rename race to synchronize against, and no native root daemon needed at all.
 +    //
-+    // /proc/net/route's fields are hex, little-endian for the 32-bit address words (standard
-+    // kernel format: `Iface Destination Gateway Flags ... `, not a nio.file.Files oddity).
-+    private static InetAddress parseHexIpv4(String hex) throws java.net.UnknownHostException {
-+        long v = Long.parseLong(hex, 16);
-+        byte[] b = new byte[4];
-+        for (int i = 0; i < 4; i++) b[i] = (byte) ((v >> (i * 8)) & 0xff);
-+        return InetAddress.getByAddress(b);
-+    }
-+
++    // IP comes from plain Java (NetworkInterface, below). The gateway does NOT: tried reading
++    // it from /proc/net/route first (the obvious zero-exec path) and it is reproducibly
++    // useless here - that file only ever reflects the kernel's "main" routing table, and netd
++    // keeps eth0's real default route in its OWN per-interface table (named "eth0", not main -
++    // the exact same fact that motivated this project's older `ip rule add priority 25000
++    // lookup main` fix elsewhere). So this execs `ip route`, same Runtime.exec() pattern
++    // getMacAddress() above already uses (the Magisk/gralloc incident this project hit before
++    // was specifically Magisk's own su escalation's mount-namespace manipulation, not exec in
++    // general - there is no Magisk anywhere in this image).
++    //
++    // `ip route show table eth0` (by NAME) fails as system_server/uid 1000 specifically -
++    // confirmed for real: `ip` resolves the name via /data/misc/net/rt_tables, which is
++    // system:wifi-owned 0644 but still comes back "Permission denied" for a plain read as uid
++    // 1000 (not an SELinux thing - confirmed disabled on this build) - some other DAC nuance
++    // never fully chased down. `ip route show table all` has no such problem (it just prints
++    // the raw numeric table id it cannot name-resolve, e.g. "table 1002", instead of refusing
++    // outright), so this reads that and matches the default route by INTERFACE NAME instead of
++    // by table name - sidesteps the permission gap entirely, and needs no hardcoded table id
++    // (which netd assigns dynamically per network anyway).
 +    private static InetAddress readDefaultGateway(String ifaceName) {
 +        try {
-+            List<String> lines = Files.readAllLines(Paths.get("/proc/net/route"));
-+            for (String line : lines) {
-+                String[] f = line.trim().split("\\s+");
-+                // Header: Iface Destination Gateway Flags RefCnt Use Metric Mask MTU Window IRTT
-+                if (f.length < 3 || !f[0].equals(ifaceName)) continue;
-+                if (!"00000000".equals(f[1])) continue; // not the default route
-+                return parseHexIpv4(f[2]);
++            Process p = Runtime.getRuntime().exec("ip route show table all");
++            BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream()));
++            String line;
++            InetAddress result = null;
++            while ((line = r.readLine()) != null) {
++                if (!line.contains("default via ")) continue;
++                String[] tokens = line.trim().split("\\s+");
++                // "default via <gw> dev <iface> ..."
++                String gw = null;
++                String dev = null;
++                for (int i = 0; i < tokens.length - 1; i++) {
++                    if ("via".equals(tokens[i])) gw = tokens[i + 1];
++                    if ("dev".equals(tokens[i])) dev = tokens[i + 1];
++                }
++                if (gw != null && ifaceName.equals(dev)) {
++                    result = InetAddress.getByName(gw);
++                    break;
++                }
 +            }
++            p.waitFor();
++            r.close();
++            return result;
 +        } catch (Exception e) {
 +            Log.e(TAG, "readDefaultGateway failed", e);
 +        }
@@ -600,10 +619,10 @@ index 0000000..81b2af0
 +    // containers). No exec, no su, no native daemon: NetworkInterface + /proc/net/route are
 +    // plain Java/file APIs available to system_server directly.
 +    private static void applyStaticIpConfiguration(WifiConfiguration config) {
-+        if (config == null) return;
++        if (config == null) { Log.w(TAG, "applyStaticIpConfiguration: config is null"); return; }
 +        try {
 +            NetworkInterface eth0 = NetworkInterface.getByName("eth0");
-+            if (eth0 == null) return;
++            if (eth0 == null) { Log.w(TAG, "applyStaticIpConfiguration: no eth0 interface"); return; }
 +            String ip = null;
 +            int prefix = 0;
 +            for (InterfaceAddress ia : eth0.getInterfaceAddresses()) {
@@ -613,9 +632,9 @@ index 0000000..81b2af0
 +                    break;
 +                }
 +            }
-+            if (ip == null) return;
++            if (ip == null) { Log.w(TAG, "applyStaticIpConfiguration: eth0 has no IPv4 address"); return; }
 +            InetAddress gateway = readDefaultGateway("eth0");
-+            if (gateway == null) return;
++            if (gateway == null) { Log.w(TAG, "applyStaticIpConfiguration: could not read default gateway for eth0 ip=" + ip); return; }
 +            LinkAddress linkAddress = new LinkAddress(ip + "/" + prefix);
 +            StaticIpConfiguration staticIpConfig = new StaticIpConfiguration.Builder()
 +                    .setIpAddress(linkAddress)
