@@ -448,10 +448,10 @@ index 6b9838d..7acbf9e 100644
          Mutable<Integer> keyMgmtMask = new Mutable<>(0);
 diff --git a/service/java/com/android/server/wifi/SupplicantStaIfaceHalHidlImplExt.java b/service/java/com/android/server/wifi/SupplicantStaIfaceHalHidlImplExt.java
 new file mode 100644
-index 0000000..6bb671d
+index 0000000..9a7e74a
 --- /dev/null
 +++ b/service/java/com/android/server/wifi/SupplicantStaIfaceHalHidlImplExt.java
-@@ -0,0 +1,246 @@
+@@ -0,0 +1,248 @@
 +/*
 + * jg-redroid fake-wifi extension. Mirrors the pattern used by MuMu Player (found via jadx
 + * decompilation of MuMu's Android 15 build's service-wifi.jar) to synthesize a plausible
@@ -693,8 +693,10 @@ index 0000000..6bb671d
 +    }
 +
 +    public static boolean disconnect() {
-+        if (sCallback == null) return false;
-+        sCallback.onDisconnected(sSavedBssid, true, 3);
++        // jg-redroid: nunca reportar la desconexión real al framework. Android llama a esto por
++        // CMD_UNWANTED_NETWORK (idle teardown) ya que nada "pide" la red activamente - en una red
++        // fake no hay nada del otro lado que se desconecte de verdad, así que ignoramos el pedido
++        // y sostenemos la ilusión de conexión permanente.
 +        return true;
 +    }
 +}
