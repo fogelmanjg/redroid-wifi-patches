@@ -11,6 +11,24 @@ Los repos device-específicos (mucho más chicos, genuinamente "propios") sí
 están forkeados completos: [device_redroid](https://github.com/fogelmanjg/device_redroid/tree/jg-redroid-wifi)
 y [device_redroid-prebuilts](https://github.com/fogelmanjg/device_redroid-prebuilts/tree/jg-redroid-wifi).
 
+## Dos variantes -- no confundir
+
+- **Wifi.patch** (+ `device_redroid` rama `jg-redroid-wifi`): backing
+  `mac80211_hwsim` -- el que corre HOY en producción (`jg-dashboard`,
+  `pvz2-tv`). Necesita el daemon nativo `jg_netfix.sh` (rename `eth0`→`wlan0`
+  + reafirmar IP/ruta cada 5s). **No tocar para el trabajo de redroid-forge.**
+- **Wifi-virtwifi.patch** (+ `device_redroid` rama `jg-redroid-virtwifi`):
+  backing `kernel/virt_wifi` (ver `redroid-forge/kernel/virt_wifi/`) -- el que
+  se está armando para redroid-forge (módulo `wifi-interno`). `wlan0` es un
+  net_device propio (wrapper de `eth0`, misma MAC, `eth0` nunca se toca), creado
+  por el backend de redroid-forge vía `docker exec ... ip link add link eth0
+  name wlan0 type virt_wifi` ANTES de que Android bootee -- no hace falta
+  ningún rename ni daemon nativo, la IP/gateway se leen directo de `eth0` con
+  las APIs de red de Java (`NetworkInterface` + `/proc/net/route`), sin exec/su.
+  Mismo esqueleto de HAL falso (`SupplicantStaIfaceHalHidlImplExt`/`Impl`/
+  `WifiConfigManager`/`ClientModeImpl`), solo cambia cómo se obtiene la IP y se
+  elimina la sincronización de rename.
+
 ## Versión base
 
 Todos los patches aplican sobre **android-15.0.0_r36** (tag `android-15.0.0_r36`
