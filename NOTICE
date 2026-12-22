@@ -1,0 +1,16 @@
+redroid-wifi-patches
+Copyright 2026 fogelmanjg
+
+This repository contains patches against the Android Open Source Project (AOSP)
+and, in its release artifacts, binaries built from AOSP with those patches applied.
+
+Portions are derived from the Android Open Source Project:
+  Copyright (C) The Android Open Source Project
+  Licensed under the Apache License, Version 2.0.
+
+The released WiFi HAL overlays (system/apex/com.android.wifi.apex,
+system/apex/com.android.tethering.apex, system/framework/framework-res.apk) are
+built from AOSP (Apache-2.0) with the patches in this repository applied. No
+Google proprietary components are included.
+
+jg_netfix.sh is original work by the author, provided under the Apache License, Version 2.0.
